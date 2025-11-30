@@ -1,0 +1,319 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Multiplayer Coin Collector</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+      background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      min-height: 100vh;
+      padding: 20px;
+    }
+    #container {
+      background: white;
+      border-radius: 16px;
+      box-shadow: 0 20px 60px rgba(0,0,0,0.3);
+      padding: 24px;
+      max-width: 850px;
+    }
+    #status {
+      text-align: center;
+      margin-bottom: 16px;
+      font-size: 18px;
+      font-weight: 600;
+      color: #333;
+    }
+    #status.connected { color: #10b981; }
+    #status.waiting { color: #f59e0b; }
+    #canvas {
+      border: 3px solid #333;
+      border-radius: 8px;
+      display: block;
+      background: #f8f9fa;
+    }
+    #info {
+      margin-top: 16px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    #score {
+      font-size: 24px;
+      font-weight: bold;
+      color: #333;
+    }
+    #controls {
+      font-size: 14px;
+      color: #666;
+      text-align: right;
+    }
+    .key {
+      display: inline-block;
+      background: #333;
+      color: white;
+      padding: 4px 8px;
+      border-radius: 4px;
+      font-family: monospace;
+      font-weight: bold;
+      margin: 0 2px;
+    }
+    #latency {
+      text-align: center;
+      margin-top: 12px;
+      padding: 8px;
+      background: #fef3c7;
+      border-radius: 6px;
+      font-size: 14px;
+      color: #92400e;
+    }
+  </style>
+</head>
+<body>
+  <div id="container">
+    <div id="status">Connecting...</div>
+    <canvas id="canvas" width="800" height="600"></canvas>
+    <div id="info">
+      <div id="score">Score: 0</div>
+      <div id="controls">
+        Move: <span class="key">W</span><span class="key">A</span><span class="key">S</span><span class="key">D</span>
+      </div>
+    </div>
+    <div id="latency">⚠️ Network Latency: 200ms (Simulated)</div>
+  </div>
+
+  <script>
+    const canvas = document.getElementById('canvas');
+    const ctx = canvas.getContext('2d');
+    const statusEl = document.getElementById('status');
+    const scoreEl = document.getElementById('score');
+
+    const INTERPOLATION_DELAY = 150; // Render 150ms in the past
+    const NETWORK_LATENCY = 200;
+
+    class GameClient {
+      constructor() {
+        this.ws = null;
+        this.playerId = null;
+        this.playerColor = null;
+        this.inputs = { up: false, down: false, left: false, right: false };
+        this.stateBuffer = [];
+        this.lastInputSent = 0;
+        
+        this.connect();
+        this.setupInput();
+        this.startRenderLoop();
+      }
+
+      connect() {
+        this.ws = new WebSocket('ws://localhost:8080');
+        
+        this.ws.onopen = () => {
+          console.log('Connected to server');
+          statusEl.textContent = 'Waiting for players...';
+          statusEl.className = 'waiting';
+        };
+        
+        this.ws.onmessage = (event) => {
+          setTimeout(() => this.handleMessage(event.data), NETWORK_LATENCY);
+        };
+        
+        this.ws.onclose = () => {
+          statusEl.textContent = 'Disconnected';
+          statusEl.className = '';
+        };
+      }
+
+      handleMessage(data) {
+        const msg = JSON.parse(data);
+        
+        if (msg.type === 'init') {
+          this.playerId = msg.playerId;
+          this.playerColor = msg.color;
+          console.log(`Assigned player ID: ${this.playerId}`);
+        } else if (msg.type === 'state') {
+          this.stateBuffer.push(msg);
+          
+          // Keep buffer reasonable size
+          if (this.stateBuffer.length > 100) {
+            this.stateBuffer.shift();
+          }
+          
+          // Update status
+          if (msg.players.length >= 2) {
+            statusEl.textContent = 'Playing!';
+            statusEl.className = 'connected';
+          }
+        }
+      }
+
+      setupInput() {
+        const keyMap = {
+          'w': 'up', 'W': 'up',
+          's': 'down', 'S': 'down',
+          'a': 'left', 'A': 'left',
+          'd': 'right', 'D': 'right'
+        };
+        
+        window.addEventListener('keydown', (e) => {
+          if (keyMap[e.key]) {
+            this.inputs[keyMap[e.key]] = true;
+            this.sendInput();
+          }
+        });
+        
+        window.addEventListener('keyup', (e) => {
+          if (keyMap[e.key]) {
+            this.inputs[keyMap[e.key]] = false;
+            this.sendInput();
+          }
+        });
+      }
+
+      sendInput() {
+        const now = Date.now();
+        if (now - this.lastInputSent < 50) return; // Rate limit
+        
+        if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+          this.ws.send(JSON.stringify({
+            type: 'input',
+            inputs: this.inputs
+          }));
+          this.lastInputSent = now;
+        }
+      }
+
+      startRenderLoop() {
+        const render = () => {
+          this.render();
+          requestAnimationFrame(render);
+        };
+        render();
+      }
+
+      render() {
+        // Clear canvas
+        ctx.fillStyle = '#f8f9fa';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        
+        // Grid
+        ctx.strokeStyle = '#e5e7eb';
+        ctx.lineWidth = 1;
+        for (let x = 0; x < canvas.width; x += 50) {
+          ctx.beginPath();
+          ctx.moveTo(x, 0);
+          ctx.lineTo(x, canvas.height);
+          ctx.stroke();
+        }
+        for (let y = 0; y < canvas.height; y += 50) {
+          ctx.beginPath();
+          ctx.moveTo(0, y);
+          ctx.lineTo(canvas.width, y);
+          ctx.stroke();
+        }
+        
+        const renderTime = Date.now() - INTERPOLATION_DELAY;
+        const state = this.getInterpolatedState(renderTime);
+        
+        if (!state) return;
+        
+        // Render coins
+        state.coins.forEach(coin => {
+          ctx.fillStyle = '#fbbf24';
+          ctx.beginPath();
+          ctx.arc(coin.x, coin.y, 10, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = '#f59e0b';
+          ctx.lineWidth = 2;
+          ctx.stroke();
+        });
+        
+        // Render players
+        state.players.forEach(player => {
+          const isLocal = player.id === this.playerId;
+          
+          // Shadow
+          ctx.fillStyle = 'rgba(0,0,0,0.1)';
+          ctx.fillRect(player.x + 2, player.y + 32, 30, 4);
+          
+          // Player body
+          ctx.fillStyle = player.color;
+          ctx.fillRect(player.x, player.y, 30, 30);
+          
+          // Border
+          ctx.strokeStyle = isLocal ? '#000' : '#666';
+          ctx.lineWidth = isLocal ? 3 : 2;
+          ctx.strokeRect(player.x, player.y, 30, 30);
+          
+          // Label
+          ctx.fillStyle = '#000';
+          ctx.font = 'bold 12px sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillText(
+            isLocal ? 'YOU' : `P${player.id}`,
+            player.x + 15,
+            player.y - 6
+          );
+          
+          // Score
+          ctx.font = '10px sans-serif';
+          ctx.fillText(player.score, player.x + 15, player.y + 46);
+          
+          // Update score display for local player
+          if (isLocal) {
+            scoreEl.textContent = `Score: ${player.score}`;
+          }
+        });
+      }
+
+      getInterpolatedState(renderTime) {
+        const buffer = this.stateBuffer;
+        if (buffer.length < 2) return buffer[buffer.length - 1];
+        
+        // Find two states to interpolate between
+        let state0 = null, state1 = null;
+        
+        for (let i = 0; i < buffer.length - 1; i++) {
+          if (buffer[i].timestamp <= renderTime && buffer[i + 1].timestamp >= renderTime) {
+            state0 = buffer[i];
+            state1 = buffer[i + 1];
+            break;
+          }
+        }
+        
+        if (!state0 || !state1) {
+          return buffer[buffer.length - 1];
+        }
+        
+        // Interpolate
+        const t0 = state0.timestamp;
+        const t1 = state1.timestamp;
+        const alpha = (renderTime - t0) / (t1 - t0);
+        
+        return {
+          players: state0.players.map((p0, i) => {
+            const p1 = state1.players[i];
+            if (!p1) return p0;
+            
+            return {
+              id: p0.id,
+              x: p0.x + (p1.x - p0.x) * alpha,
+              y: p0.y + (p1.y - p0.y) * alpha,
+              score: p1.score,
+              color: p0.color
+            };
+          }),
+          coins: state1.coins
+        };
+      }
+    }
+
+    new GameClient();
+  </script>
+</body>
+</html>
